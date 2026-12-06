@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileText,
   FolderUp,
+  ListChecks,
   Menu,
   MessageSquarePlus,
   Send,
@@ -28,6 +29,8 @@ import type {
   DocumentsResponse,
   ExtractResponse,
   Message,
+  QuizQuestion,
+  QuizResponse,
   UploadResponse,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
@@ -142,6 +145,13 @@ export default function Home() {
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_SETTINGS);
   const [expandedSources, setExpandedSources] = useState<Set<number>>(new Set());
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizError, setQuizError] = useState<string | null>(null);
+  const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const [quizSelections, setQuizSelections] = useState<Record<number, number>>({});
+  const [quizAnswersVisible, setQuizAnswersVisible] = useState(false);
+  const [quizDocumentCount, setQuizDocumentCount] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   // The latest lists, for code that reads them after an await or from a callback made
@@ -668,6 +678,35 @@ export default function Home() {
 
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
 
+  const handleQuiz = async () => {
+    if (!documentsLoaded || selectedDocIds.length === 0 || quizLoading) return;
+    setQuizOpen(true);
+    setQuizLoading(true);
+    setQuizError(null);
+    setQuizQuestions([]);
+    setQuizSelections({});
+    setQuizAnswersVisible(false);
+    setQuizDocumentCount(selectedDocIds.length);
+    try {
+      const res = await fetch('/api/backend/quiz', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ document_ids: selectedDocIds, chat_model: settings.chat_model }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || data.error || 'Could not create a quiz.');
+      }
+      const data: QuizResponse = await res.json();
+      if (data.questions.length !== 3) throw new Error('Could not create a complete quiz.');
+      setQuizQuestions(data.questions);
+    } catch (err) {
+      setQuizError(err instanceof Error ? err.message : 'Could not create a quiz.');
+    } finally {
+      setQuizLoading(false);
+    }
+  };
+
   const handleNewChat = () => {
     if (messages.length > 0 && !confirm('Start a new chat? Current conversation will be cleared.')) {
       return;
@@ -745,6 +784,82 @@ export default function Home() {
           settings={settings}
           onSave={setSettings}
         />
+
+        {quizOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 p-3 sm:p-6 flex items-center justify-center">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="quiz-title"
+              className="w-full max-w-6xl max-h-[90vh] overflow-y-auto rounded-2xl bg-slate-50 shadow-2xl"
+            >
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4 sm:px-7">
+                <div>
+                  <h2 id="quiz-title" className="text-xl font-semibold text-slate-900">Quiz Me</h2>
+                  <p className="text-sm text-slate-500">Three questions from {quizDocumentCount} selected {quizDocumentCount === 1 ? 'document' : 'documents'}</p>
+                </div>
+                <button onClick={() => setQuizOpen(false)} className="rounded-lg p-2 hover:bg-slate-100" aria-label="Close quiz">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="p-5 sm:p-7">
+                {quizLoading && <p className="text-slate-600">Creating your quiz from the selected documents...</p>}
+                {quizError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-red-700">
+                    <p>{quizError}</p>
+                    <button onClick={handleQuiz} className="mt-2 font-medium underline">Try again</button>
+                  </div>
+                )}
+                {quizQuestions.length > 0 && (
+                  <>
+                    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-slate-600">Choose an answer, then reveal the answers and sources.</p>
+                      <button
+                        onClick={() => setQuizAnswersVisible((visible) => !visible)}
+                        className="rounded-lg bg-columbia-600 px-4 py-2 text-sm font-medium text-white hover:bg-columbia-700"
+                      >
+                        {quizAnswersVisible ? 'Hide answers' : 'Show answers & sources'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+                      {quizQuestions.map((item, i) => (
+                        <article key={i} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-columbia-600">Question {i + 1}</p>
+                          <h3 className="mb-4 font-semibold text-slate-900">{item.question}</h3>
+                          <div className="space-y-2">
+                            {item.options.map((option, j) => (
+                              <button
+                                key={j}
+                                onClick={() => setQuizSelections((previous) => ({ ...previous, [i]: j }))}
+                                aria-pressed={quizSelections[i] === j}
+                                className={`w-full rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
+                                  quizAnswersVisible && j === item.correct_index
+                                    ? 'border-green-500 bg-green-50 text-green-900'
+                                    : quizSelections[i] === j
+                                      ? 'border-columbia-500 bg-columbia-50 text-slate-900'
+                                      : 'border-slate-200 text-slate-700 hover:border-columbia-300'
+                                }`}
+                              >
+                                <span className="mr-2 font-semibold">{String.fromCharCode(65 + j)}.</span>{option}
+                              </button>
+                            ))}
+                          </div>
+                          {quizAnswersVisible && (
+                            <div className="mt-4 border-t border-slate-200 pt-3 text-sm">
+                              <p className="font-semibold text-green-800">Correct answer: {String.fromCharCode(65 + item.correct_index)}. {item.options[item.correct_index]}</p>
+                              <p className="mt-2 text-slate-700"><span className="font-semibold">Source:</span> {item.source.filename}</p>
+                              <p className="mt-1 border-l-2 border-columbia-300 pl-2 text-xs text-slate-600">{item.source.text.slice(0, 240)}{item.source.text.length > 240 ? '…' : ''}</p>
+                            </div>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
 
         {/* Sidebar */}
         <aside
@@ -899,6 +1014,15 @@ export default function Home() {
                 )}
               </div>
             </div>
+            <button
+              onClick={handleQuiz}
+              disabled={!documentsLoaded || selectedDocIds.length === 0 || quizLoading || isUploading || treeWork !== null}
+              className="flex items-center gap-2 rounded-lg border border-columbia-200 bg-columbia-50 px-3 py-2 text-sm font-medium text-columbia-700 hover:bg-columbia-100 disabled:cursor-not-allowed disabled:opacity-50"
+              title={selectedDocIds.length === 0 ? 'Select a document to make a quiz' : 'Create a quiz from selected documents'}
+            >
+              <ListChecks className="h-4 w-4" />
+              <span>Quiz Me</span>
+            </button>
             <button
               onClick={handleNewChat}
               className="p-2 hover:bg-slate-100 rounded-lg transition-colors"
